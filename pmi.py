@@ -165,7 +165,7 @@ def fetch_latest_pmi(as_of=None, session=None):
     if latest_month < oldest_allowed:
         raise ValueError(f"PMI 資料過期：最新只到 {latest['report_month']}")
     latest["pending_release"] = latest_month < previous_month
-    latest["warnings"] = errors
+    latest["warnings"] = errors if urlparse(latest["source_url"]).netloc != "www.ismworld.org" else []
     latest["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return latest
 
