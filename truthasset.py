@@ -8,6 +8,8 @@ import plotly.graph_objects as go
 import re
 from datetime import datetime, timedelta
 from ftd import CANCEL_FACTOR, FTD_VERSION, completed_sessions, replay_ftd
+from pmi import fetch_latest_pmi
+from pmi_ui import render_pmi_sidebar
 
 # --- 1. 初始化與介面設定 ---
 st.set_page_config(page_title="Truth 1.0 Master Pro Dashboard", layout="wide", page_icon="🧭")
@@ -155,7 +157,6 @@ def fetch_macro_data():
     
     macro_df = None
     vix_df = None
-    pmi_info = None
     cpi_nowcast_info = None
 
     # 1. Fetch FRED Data
@@ -187,37 +188,6 @@ def fetch_macro_data():
         vix_df = vix_df.dropna()
     except Exception as e:
         print(f"Error fetching VIX data: {e}")
-
-    # 3. Fetch PMI Data
-    try:
-        pmi_url = "https://tradingeconomics.com/united-states/manufacturing-pmi"
-        pmi_resp = requests.get(pmi_url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
-        pmi_resp.raise_for_status()
-        pmi_html = pmi_resp.text
-        pmi_match = re.search(
-            r'Manufacturing PMI in the United States increased to\s+([0-9.]+)\s+points in\s+([A-Za-z]+)\s+from\s+([0-9.]+)\s+points in\s+([A-Za-z]+)\s+of\s+([0-9]{4})',
-            pmi_html,
-        )
-
-        if pmi_match:
-            current_val = float(pmi_match.group(1))
-            current_month = pmi_match.group(2)
-            previous_val = float(pmi_match.group(3))
-            previous_month = pmi_match.group(4)
-            current_year = int(pmi_match.group(5))
-            pmi_info = {
-                "current": current_val,
-                "previous": previous_val,
-                "source_url": pmi_url,
-                "source_label": "TradingEconomics｜ISM 製造業 PMI",
-                "current_month": current_month,
-                "previous_month": previous_month,
-                "current_year": current_year,
-                "reference_url": "https://www.ismworld.org/",
-                "reference_label": "ISM 官網（人工參考）",
-            }
-    except Exception as e:
-        print(f"Error fetching PMI data: {e}")
 
     # 4. Fetch Cleveland Fed Nowcast
     try:
@@ -324,7 +294,7 @@ def fetch_macro_data():
     except Exception as e:
         print(f"Error fetching Cleveland Fed data: {e}")
 
-    return macro_df, vix_df, pmi_info, cpi_nowcast_info
+    return macro_df, vix_df, cpi_nowcast_info
 
 
 @st.cache_data(ttl=3600)
@@ -464,9 +434,17 @@ def evaluate_sentiment_cross(fg_score, vix_val, cpi_yoy, rate_val, spread_val):
     return cross_results, summary
 
 
+@st.cache_data(ttl=1800)
+def fetch_pmi_data():
+    try:
+        return fetch_latest_pmi(), None
+    except (requests.RequestException, ValueError) as exc:
+        return None, str(exc)
+
+
 # 下載資料
 df_close, df_vol, df_low = fetch_system_data()
-df_macro, df_vix, pmi_info, cpi_nowcast_info = fetch_macro_data()
+df_macro, df_vix, cpi_nowcast_info = fetch_macro_data()
 cnn_fg_data = fetch_cnn_fear_greed()
 
 # --- 3. 側邊欄：個人化參數與 PMI 趨勢判斷 ---
@@ -481,74 +459,10 @@ view_mode = st.sidebar.radio("選擇模式", ["Beginner", "Pro", "Master"], inde
 
 st.sidebar.divider()
 st.sidebar.header("⚙️ 3. 當前經濟輸入")
-st.sidebar.markdown(
-    "[🔗 ISM 製造業 PMI 近月數值來源｜TradingEconomics](https://tradingeconomics.com/united-states/manufacturing-pmi)"
-)
-st.sidebar.markdown(
-    "[🔗 ISM 官網即時參考｜ismworld.org](https://www.ismworld.org/)"
-)
-
-st.sidebar.markdown("**📊 輸入近 3 個月 PMI（維持原本 3 個月判斷邏輯）**")
-if pmi_info is not None:
-    pmi_curr_default = float(pmi_info["current"])
-    pmi_1m_default = float(pmi_info["previous"])
-    st.sidebar.success(
-        f"已自動帶入近 2 個月 PMI：{pmi_info['previous_month']} {pmi_1m_default:.1f} → {pmi_info['current_month']} {pmi_curr_default:.1f}"
-    )
-    st.sidebar.caption(
-        f"資料來源：{pmi_info['source_label']}｜更新月份：{pmi_info['current_month']} {pmi_info['current_year']}"
-    )
-    st.sidebar.info(
-        "請只手動補上『前2月』數值；『上月』與『本月』已依公開網頁最新數值自動帶入。"
-    )
-    st.sidebar.caption(
-        f"ISM 官網目前因驗證機制無法後端自動解析，請開啟 [{pmi_info['reference_label']}]({pmi_info['reference_url']}) 作為即時變化參考。"
-    )
-    st.sidebar.markdown(
-        f"**PMI 即時參考值（公開頁面最新）**  \
-- {pmi_info['current_month']}：`{pmi_curr_default:.1f}`  \
-- {pmi_info['previous_month']}：`{pmi_1m_default:.1f}`"
-    )
-else:
-    pmi_curr_default = 52.2
-    pmi_1m_default = 51.5
-    st.sidebar.warning("PMI 近 2 個月自動抓取失敗，請手動輸入 3 個月數值。")
-
-p_col1, p_col2, p_col3 = st.sidebar.columns(3)
-with p_col1:
-    pmi_2m = st.number_input("前2月（手動）", value=52.4, step=0.1)
-with p_col2:
-    pmi_1m = st.number_input("上月（自動，可覆寫）", value=float(pmi_1m_default), step=0.1)
-with p_col3:
-    pmi_curr = st.number_input("本月（自動，可覆寫）", value=float(pmi_curr_default), step=0.1)
-
-if pmi_curr > pmi_1m and pmi_curr > pmi_2m:
-    pmi_trend = "Up"
-    pmi_label = "🟢 Up (上升)"
-elif pmi_curr < pmi_1m and pmi_curr < pmi_2m:
-    pmi_trend = "Down"
-    pmi_label = "🔴 Down (下降)"
-else:
-    pmi_trend = "Flat"
-    pmi_label = "⚪ Flat (震盪)"
-
-st.sidebar.info(f"PMI 自動趨勢判斷：{pmi_label}")
-
-with st.sidebar.expander("📚 PMI 趨勢判斷原理", expanded=False):
-    st.markdown(
-        """
-**系統自動判斷邏輯（超簡單）**
-
-🟢 **Up (上升)**：
-本月 > 上月 **且** 本月 > 前2月
-
-🔴 **Down (下降)**：
-本月 < 上月 **且** 本月 < 前2月
-
-⚪ **Flat (震盪)**：
-不符合以上條件，例如 V 型反彈只視為震盪，不視為真正上升。
-"""
-    )
+if st.sidebar.button("重新擷取 PMI"):
+    fetch_pmi_data.clear()
+pmi_info, pmi_error = fetch_pmi_data()
+(pmi_2m, pmi_1m, pmi_curr), pmi_trend = render_pmi_sidebar(pmi_info, pmi_error)
 
 st.sidebar.divider()
 st.sidebar.header("📌 4. CNN Fear & Greed")
@@ -863,6 +777,17 @@ def classify_merrill_subresult(pmi, pmi_prev, inflation_yoy, inflation_prev, rat
 
 
 def combine_merrill_subresults(source_label, pmi, pmi_prev, cpi_yoy, cpi_prev, core_pce_yoy, core_pce_prev, rate_val, rate_prev):
+    if pmi is None or pmi_prev is None:
+        return {
+            "source": source_label,
+            "PMI": "未取得／待核實",
+            "Rate": f"{rate_val:.2f} ({'Up' if rate_val > rate_prev else 'Down' if rate_val < rate_prev else 'Flat'})",
+            "cpi_result": None,
+            "core_pce_result": None,
+            "phase": "待核實",
+            "phase_rule": "PMI 三期資料不足或尚未更新，暫停相關景氣分類。",
+            "note": "PMI 未取得時不使用歷史預設值，也不觸發以 PMI 為依據的配置調整。",
+        }
     pmi_mom = pmi - pmi_prev
     cpi_result = classify_merrill_subresult(pmi, pmi_prev, cpi_yoy, cpi_prev, rate_val, rate_prev, "CPI")
     core_pce_result = classify_merrill_subresult(pmi, pmi_prev, core_pce_yoy, core_pce_prev, rate_val, rate_prev, "Core PCE")
